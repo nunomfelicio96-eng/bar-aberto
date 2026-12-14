@@ -559,6 +559,7 @@ body.a11y-motion *,body.a11y-motion *::before,body.a11y-motion *::after{animatio
 </header>
 <div class="controls" aria-label="Controlos do jogo">
 <span class="ck-chip"><span class="ck-label">Tempo<br>de jogo</span><span id="clock">45:00</span></span>
+<button type="button" class="btn-dark" data-voice-btn="intro" aria-pressed="false" style="min-height:48px" onclick="toggleIntroVoice()">🔊 Ouvir como se joga</button>
 <button type="button" class="btn-dark" onclick="showRules()">📖 Regras</button>
 <button type="button" class="btn-red" onclick="restart()">↺ Novo jogo</button>
 </div>
@@ -939,7 +940,7 @@ function resumeCardTimer(){
   const tick=()=>{const el=$('timer');if(el){el.textContent=Math.max(S.cardTimeLeft,0)+'s';if(S.cardTimeLeft<=10)el.classList.add('low')}};
   tick();
   cardTimerInt=setInterval(()=>{
-    if(S.paused)return;
+    if(S.paused||(voiceSpeaking&&voiceKind==='card'))return;
     S.cardTimeLeft--;
     if(S.cardTimeLeft<0){stopCardTimer();resolveCardTimeout();return}
     tick();
@@ -1359,7 +1360,7 @@ function botResolveCard(){
 function answerQuiz(i){
   if(S.phase!=='card'||isBotTurn()||!S.card||S.card.type!=='Conhecimento')return;
   if(S.answering||Date.now()<answerLockUntil)return;
-  S.answering=true;answerLockUntil=Date.now()+650;
+  S.answering=true;answerLockUntil=Date.now()+650;stopVoice();
   document.querySelectorAll('#panel .opt-btn').forEach(b=>{b.disabled=true});
   stopCardTimer();
   const c=S.card;
@@ -1370,6 +1371,7 @@ function answerQuiz(i){
 }
 function passCard(){
   if(S.phase!=='card'||S.answering)return;
+  stopVoice();
   S.answering=true;
   sfx('click');
   stopCardTimer();stopReadingTimer();
@@ -1378,6 +1380,7 @@ function passCard(){
   S.phase='result';renderAll();
 }
 function resolveCardTimeout(){
+  stopVoice();
   stopCardTimer();
   if(S.phase!=='card')return;
   if(isBotTurn()){botResolveCard();return}
@@ -1578,6 +1581,7 @@ function renderCard(p){
   let html='<div class="card-panel">'+'<div class="timer-wrap"><span class="t-label">Tempo para responder</span><div id="timer">'+(S.cardTimeLeft!=null?S.cardTimeLeft:30)+'s</div></div>'+'<span class="badge cat-'+S.cardCat+'">'+CATS[S.cardCat].icon+' '+CATS[S.cardCat].name+'</span>'+
   '<h3>'+esc(c.title)+'</h3><p class="q-text">'+esc(c.text).replace(/\n/g,'<br>')+'</p>'+
   '<div class="winbox"><b>'+esc(c.win)+'</b></div>';
+  html+='<button type="button" class="btn-gold btn-block" data-voice-btn="card" aria-pressed="false" style="margin:10px 0;min-height:48px" onclick="toggleCardVoice()">'+voiceCardLabel()+'</button>';
   if(bot){
     html+=c.options.map((o,i)=>'<div class="opt-row"><b>'+'ABCD'[i]+')</b> '+esc(o)+'</div>').join('');
     armWait('botread-'+S.turn+'-'+c.id,Math.ceil(botCardReadMs()/1000));
@@ -1646,6 +1650,7 @@ function renderResult(p){
   if(S.justMedal){S.justMedal=null;celebrateMedal()}
 }
 function nextTurn(){
+  stopVoice();
   clearBotTimer();clearWait();
   if(S.timeUp){endByTime();return}
   const next=(S.turn+1)%4;
@@ -1754,6 +1759,7 @@ function restart(force){
 function cancelRestart(){$('restartModal').classList.add('hidden')}
 function confirmRestart(){$('restartModal').classList.add('hidden');doRestart()}
 function doRestart(){
+  stopVoice();
   clearBotTimer();clearWait();if(moveIv){clearInterval(moveIv);moveIv=null}if(gameTimerInt){clearInterval(gameTimerInt);gameTimerInt=null}stopCardTimer();stopReadingTimer();
   try{localStorage.removeItem(SAVE_KEY);localStorage.removeItem(SAVE_KEY+'.bak');localStorage.removeItem(SAVE_KEY+'.tmp')}catch(e){}
   newGame();window.scrollTo(0,0);
@@ -2090,6 +2096,93 @@ function runAutoTests(){
     if(btn){btn.disabled=false;btn.textContent='▶ Correr outra vez'}
   },60);
 }
+
+/* ================= VOZ OPCIONAL (protótipo 2026-12-14) =================
+   Dois usos, ambos por clique — nada toca sozinho:
+   1) «Ouvir como se joga» (intro pré-gravada, voz grave escolhida);
+   2) «Ouvir pergunta» — tenta audio/q<id>.mp3 (pré-gravado, mesma voz);
+      se o ficheiro ainda não existir, usa speechSynthesis pt-PT grave.
+   Enquanto lê a pergunta, o relógio dos 30s fica em pausa (ver
+   resumeCardTimer). A voz para ao responder, passar, esgotar o tempo,
+   avançar de turno ou recomeçar. */
+let voiceAudio=null,voiceSpeaking=false,voiceKind=null,voiceSeq=0;
+const VOICE_INTRO_TEXT='Bem-vindo ao Bar Aberto, o jogo de tabuleiro de Braga. '
+ +'Percorre as vinte e quatro casas, responde às perguntas das quatro categorias: '
+ +'Pedreira, Porta Nova, Bar Aberto e Bom Jesus. Em cada turno, lança o dado e avança. '
+ +'Tens trinta segundos para responder a cada pergunta: se acertares, ganhas o medalhão '
+ +'dessa categoria. Reúne os quatro medalhões e conquista Braga!';
+function voiceCardLabel(){
+  return (voiceSpeaking&&voiceKind==='card')?'⏹ Parar a voz':'🔊 Ouvir pergunta';
+}
+function updateVoiceBtns(){
+  document.querySelectorAll('[data-voice-btn]').forEach(b=>{
+    const k=b.getAttribute('data-voice-btn');
+    const on=voiceSpeaking&&voiceKind===k;
+    b.textContent=on?'⏹ Parar a voz':(k==='intro'?'🔊 Ouvir como se joga':'🔊 Ouvir pergunta');
+    b.setAttribute('aria-pressed',on?'true':'false');
+  });
+}
+function stopVoice(){
+  voiceSeq++;
+  if(voiceAudio){try{voiceAudio.pause()}catch(e){} voiceAudio=null}
+  if(window.speechSynthesis){try{speechSynthesis.cancel()}catch(e){}}
+  voiceSpeaking=false;voiceKind=null;
+  updateVoiceBtns();
+}
+function voiceDone(seq){
+  if(seq!==voiceSeq)return;
+  voiceAudio=null;voiceSpeaking=false;voiceKind=null;
+  updateVoiceBtns();
+}
+function speakFallback(text,seq){
+  if(seq!==voiceSeq)return;
+  if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){
+    voiceDone(seq);
+    document.querySelectorAll('[data-voice-btn]').forEach(b=>{
+      b.textContent='🔇 Voz não disponível neste browser';
+    });
+    return;
+  }
+  const u=new SpeechSynthesisUtterance(text);
+  u.lang='pt-PT';u.pitch=0.65;u.rate=0.95;
+  const vs=speechSynthesis.getVoices()||[];
+  const v=vs.find(x=>/^pt[-_]PT/i.test(x.lang))||vs.find(x=>/^pt/i.test(x.lang));
+  if(v)u.voice=v;
+  u.onend=()=>voiceDone(seq);
+  u.onerror=()=>voiceDone(seq);
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+}
+function playVoice(kind,file,text){
+  if(voiceSpeaking&&voiceKind===kind){stopVoice();return}
+  stopVoice();
+  const seq=++voiceSeq;
+  voiceSpeaking=true;voiceKind=kind;
+  updateVoiceBtns();
+  let fellBack=false;
+  const fallback=()=>{if(!fellBack&&seq===voiceSeq){fellBack=true;voiceAudio=null;speakFallback(text,seq)}};
+  try{
+    const a=new Audio(file);
+    voiceAudio=a;
+    a.preload='auto';
+    a.onended=()=>voiceDone(seq);
+    a.onerror=fallback;
+    const p=a.play();
+    if(p&&p.catch)p.catch(fallback);
+  }catch(e){fallback()}
+}
+function toggleIntroVoice(){
+  playVoice('intro','audio/intro.mp3',VOICE_INTRO_TEXT);
+}
+function toggleCardVoice(){
+  if(!S||!S.card)return;
+  const c=S.card;
+  const clean=t=>String(t||'').replace(/[🍺🏅🏆✅❌⏱🤖⏳▶↺📖🔊⏹]/g,'').replace(/\s+/g,' ').trim();
+  const text=clean(c.text)+' '+c.options.map((o,i)=>
+    'Opção '+'ABCD'[i]+': '+clean(o)+'.').join(' ');
+  playVoice('card','audio/q'+c.id+'.mp3',text);
+}
+
 newGame();
 syncSoundBtn();
 renderQuiz();
